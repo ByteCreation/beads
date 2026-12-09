@@ -8,6 +8,7 @@ import (
 
 type closedDeletionCandidateStats struct {
 	PinnedSkipped          int
+	MRSkipped              int
 	NilSkipped             int
 	NonClosedSkipped       int
 	MissingClosedAtSkipped int
@@ -31,6 +32,14 @@ func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time) ([
 			stats.PinnedSkipped++
 			continue
 		}
+		// Never delete merge-request beads (ga-g2o): labels persist past
+		// close, so this also protects closed MR evidence. Callers must
+		// hydrate labels (default SearchIssues behavior; do not set
+		// SkipLabels) or this protection is inert.
+		if hasMRWispLabel(issue) {
+			stats.MRSkipped++
+			continue
+		}
 		if issue.Status != types.StatusClosed {
 			stats.NonClosedSkipped++
 			continue
@@ -50,6 +59,12 @@ func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time) ([
 }
 
 func warnClosedDeletionSafetySkips(stats closedDeletionCandidateStats) {
+	if stats.PinnedSkipped == 0 && stats.SafetySkipped() == 0 {
+		return
+	}
+	if stats.MRSkipped > 0 {
+		WarnError("skipped %d merge-request bead(s) (gt:merge-request label - protected from deletion, ga-g2o)", stats.MRSkipped)
+	}
 	if stats.SafetySkipped() == 0 {
 		return
 	}

@@ -70,3 +70,29 @@ func closedDeletionCandidateIDs(issues []*types.Issue) []string {
 	}
 	return ids
 }
+
+// TestFilterClosedDeletionCandidatesSkipsMRLabelled guards the ga-g2o fix:
+// beads labeled gt:merge-request must never become closed-deletion candidates,
+// even when closed and old enough to purge. MR beads are the durable record of
+// merge requests; ga-wisp-0e1 (closed MR evidence) was destroyed by an
+// unscoped cleanup, and wisps are dolt_ignore so the loss was unrecoverable.
+func TestFilterClosedDeletionCandidatesSkipsMRLabelled(t *testing.T) {
+	cutoff := time.Date(2026, 3, 27, 20, 1, 44, 0, time.UTC)
+	oldClosedAt := cutoff.Add(-time.Second)
+
+	candidates := []*types.Issue{
+		{ID: "mr-closed", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Labels: []string{"gt:merge-request"}},
+		{ID: "mr-open", Status: types.StatusOpen, Labels: []string{"gt:merge-request", "gt:other"}},
+		{ID: "mr-with-other-labels", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Labels: []string{"gt:sling-context", "gt:merge-request"}},
+		{ID: "plain-closed", Status: types.StatusClosed, ClosedAt: &oldClosedAt},
+	}
+
+	filtered, stats := filterClosedDeletionCandidates(candidates, &cutoff)
+
+	if len(filtered) != 1 || filtered[0].ID != "plain-closed" {
+		t.Fatalf("filtered IDs = %v, want only plain-closed", closedDeletionCandidateIDs(filtered))
+	}
+	if stats.MRSkipped != 3 {
+		t.Fatalf("MRSkipped = %d, want 3 (live and closed MR beads both protected)", stats.MRSkipped)
+	}
+}

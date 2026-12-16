@@ -834,7 +834,7 @@ func runWispGC(cmd *cobra.Command, args []string) {
 	for i, issue := range abandoned {
 		ids[i] = issue.ID
 	}
-	deleteBatch(nil, ids, true, false, true, jsonOutput, false, "wisp gc")
+	deleteBatch(nil, ids, true, false, true, jsonOutput, false, "wisp gc", "age-based abandoned-wisp GC")
 }
 
 // runWispPurgeClosed deletes all closed wisps using batch deletion.
@@ -930,7 +930,7 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	}
 
 	// Use batch deletion with cascade (wisps mostly reference other wisps)
-	deleteBatch(nil, ids, force, dryRun, true, jsonOutput, false, "wisp gc --closed")
+	deleteBatch(nil, ids, force, dryRun, true, jsonOutput, false, "wisp gc --closed", "closed-wisp purge")
 
 	if !dryRun && force && !jsonOutput {
 		fmt.Printf("\nHint: Run 'bd compact --dolt' to reclaim disk space\n")

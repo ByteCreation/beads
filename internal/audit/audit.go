@@ -133,6 +133,97 @@ func Append(e *Entry) (string, error) {
 	return e.ID, nil
 }
 
+// DeletionKind is the audit Entry.Kind used for bead/wisp deletion provenance
+// events. Wisp rows are dolt_ignore'd, so once deleted there is no Dolt history
+// record of who removed them; grep interactions.jsonl for this kind to
+// reconstruct the actor/session/command behind a deletion (hq-tq8q).
+const DeletionKind = "deletion"
+
+// LogDeletion records a bead/wisp deletion to the durable audit log so that
+// deletions of dolt_ignore'd rows (wisps) remain attributable (hq-tq8q). The
+// ga-g2o victim wave (2026-12-09) destroyed MR wisp beads with no trace: wisp
+// deletion produces no Dolt history, and 16 live sessions share uid-1000, so
+// neither the database nor the OS uid could identify the culprit. This appends
+// a single "deletion" event to .beads/interactions.jsonl (durable, git-shared,
+// survives Dolt GC flatten) carrying:
+//
+//   - actor identity: BEADS_ACTOR/BD_ACTOR name (Entry.Actor) + numeric uid
+//   - session id: OPENCODE_SESSION_ID/GT_SESSION/CLAUDE_SESSION_ID/CODEX_SESSION_ID
+//   - the bd command that triggered the deletion (e.g. "wisp gc", "purge")
+//   - an optional caller-supplied reason
+//   - the deleted bead IDs and their count
+//   - BD_PROVENANCE_ORIGIN when set (e.g. "gt-done" when gt shells out to bd purge)
+//
+// Best-effort: errors are silently ignored so provenance logging never blocks
+// or fails a deletion. Reserved attribution fields (command, target_ids,
+// target_count, actor_uid, session_id, origin) are always authoritative; caller
+// extras are merged in first and cannot clobber them.
+func LogDeletion(command string, targetIDs []string, reason string, extra map[string]any) {
+	fields := make(map[string]any, len(extra)+7)
+	// Merge caller extras first so reserved attribution fields below win.
+	for k, v := range extra {
+		fields[k] = v
+	}
+	fields["command"] = command
+	fields["target_ids"] = targetIDs
+	fields["target_count"] = len(targetIDs)
+	if reason != "" {
+		fields["reason"] = reason
+	}
+	if uid := os.Getuid(); uid >= 0 {
+		fields["actor_uid"] = uid
+	}
+	if sid := currentSessionID(); sid != "" {
+		fields["session_id"] = sid
+	}
+	if origin := os.Getenv("BD_PROVENANCE_ORIGIN"); origin != "" {
+		fields["origin"] = origin
+	}
+
+	e := &Entry{
+		Kind:  DeletionKind,
+		Actor: currentActorName(),
+		Extra: fields,
+	}
+	// Convenience: a single-target deletion is also indexable via IssueID.
+	if len(targetIDs) == 1 {
+		e.IssueID = targetIDs[0]
+	}
+	_, _ = Append(e)
+}
+
+// currentActorName resolves the logical actor identity from the environment,
+// mirroring the precedence used elsewhere in bd (BEADS_ACTOR, then the
+// deprecated BD_ACTOR fallback). Returns "unknown" when neither is set.
+func currentActorName() string {
+	if actor := os.Getenv("BEADS_ACTOR"); actor != "" {
+		return actor
+	}
+	if actor := os.Getenv("BD_ACTOR"); actor != "" {
+		return actor
+	}
+	return "unknown"
+}
+
+// currentSessionID resolves the calling session id, if any. Gas Town runs on
+// OpenCode (OPENCODE_SESSION_ID, with GT_SESSION as an alias); other harnesses
+// set CLAUDE_SESSION_ID / CODEX_SESSION_ID. Returns "" when none is present, so
+// the field is simply omitted from the event.
+func currentSessionID() string {
+	for _, key := range []string{
+		"OPENCODE_SESSION_ID",
+		"GT_SESSION",
+		"CLAUDE_SESSION_ID",
+		"CODEX_SESSION_ID",
+		"BEADS_SESSION_ID",
+	} {
+		if v := os.Getenv(key); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // LogFieldChange logs a field change (status, assignee, priority, etc.) to the
 // audit log. This survives Dolt GC flatten, which destroys commit history.
 // Best-effort: errors are silently ignored so audit logging never blocks operations.

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/audit"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -239,7 +240,19 @@ func deleteIssue(ctx context.Context, issueID string) error {
 // deleteBatch handles deletion of multiple issues
 //
 //nolint:unparam // cmd parameter required for potential future use
-func deleteBatch(_ *cobra.Command, issueIDs []string, force bool, dryRun bool, cascade bool, jsonOutput bool, _ bool, _ ...string) {
+func deleteBatch(_ *cobra.Command, issueIDs []string, force bool, dryRun bool, cascade bool, jsonOutput bool, _ bool, commandArgs ...string) {
+	// commandArgs[0] is the calling command's label (e.g. "wisp gc", "mol burn",
+	// "cleanup"); commandArgs[1] is an optional human-readable reason. Both feed
+	// the deletion provenance log (hq-tq8q). Bare `bd delete` passes neither.
+	commandLabel := "delete"
+	reason := ""
+	if len(commandArgs) > 0 && commandArgs[0] != "" {
+		commandLabel = commandArgs[0]
+	}
+	if len(commandArgs) > 1 {
+		reason = commandArgs[1]
+	}
+
 	// Ensure we have a direct store
 	if store == nil {
 		if err := ensureStoreActive(); err != nil {
@@ -339,6 +352,12 @@ func deleteBatch(_ *cobra.Command, issueIDs []string, force bool, dryRun bool, c
 	if err != nil {
 		FatalError("%v", err)
 	}
+
+	// Provenance (hq-tq8q): record who deleted these beads. Wisp rows are
+	// dolt_ignore'd, so without this there would be no audit trail attributing
+	// the deletion to an actor/session/command. Best-effort; the deletion has
+	// already committed, so logging must never fail the command.
+	audit.LogDeletion(commandLabel, issueIDs, reason, nil)
 
 	// Update text references in connected issues (using pre-collected issues)
 	updatedCount := updateTextReferencesInIssues(ctx, issueIDs, connectedIssues)

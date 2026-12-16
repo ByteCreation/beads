@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/audit"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 )
@@ -232,6 +233,24 @@ func runPurgeOrPrune(cmd *cobra.Command, scope purgeScope) {
 	if err != nil {
 		FatalError("%s failed: %v", scope.cmdName, err)
 	}
+
+	// Provenance (hq-tq8q): attribute this purge/prune to actor/session/command.
+	// Closed ephemeral beads (wisps) are dolt_ignore'd, so this durable audit
+	// event is the only record of their deletion. Best-effort; never blocks the
+	// already-committed deletion. gt's purgeClosedEphemeralBeads shells out to
+	// `bd purge`, so it is covered here (and tagged via BD_PROVENANCE_ORIGIN).
+	purgeReason := "closed non-ephemeral bead prune"
+	if scope.ephemeralOnly {
+		purgeReason = "closed ephemeral (wisp) bead purge"
+	}
+	purgeExtra := map[string]any{}
+	if olderThan != "" {
+		purgeExtra["older_than"] = olderThan
+	}
+	if pattern != "" {
+		purgeExtra["pattern"] = pattern
+	}
+	audit.LogDeletion(scope.cmdName, issueIDs, purgeReason, purgeExtra)
 
 	commandDidWrite.Store(true)
 

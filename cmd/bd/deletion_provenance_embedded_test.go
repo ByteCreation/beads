@@ -181,3 +181,77 @@ func TestEmbeddedDeletionProvenanceLogsPurgeAndWispGC(t *testing.T) {
 		t.Errorf("gc issue_id = %q, want %q (single-target convenience)", gcEntry.IssueID, c)
 	}
 }
+
+// TestEmbeddedDeletionProvenanceLogsSingleDelete covers hq-c4y9: a single-issue
+// `bd delete <id>` WITHOUT cascade takes the legacy delete path in deleteCmd
+// (not deleteBatch, which only handles len>1 || cascade). That path must log
+// its own deletion provenance event so every deletion door stays attributable;
+// before the fix it was the one door that bypassed LogDeletion. The test also
+// pins that the preview (no --force) run records nothing — only real deletes.
+func TestEmbeddedDeletionProvenanceLogsSingleDelete(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	// NOT t.Parallel(): this test uses t.Setenv, which is incompatible with
+	// parallel tests.
+
+	bd := buildEmbeddedBD(t)
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "provd")
+
+	// Attribution env for the bd subprocesses (bdEnv keeps non-BEADS_ vars).
+	t.Setenv("BD_ACTOR", "dog/prov-single-test")
+	t.Setenv("OPENCODE_SESSION_ID", "ses_prov_single_e2e")
+	t.Setenv("BD_PROVENANCE_ORIGIN", "gt-done")
+
+	d := bdCreate(t, bd, dir, "single delete victim").ID
+
+	// Preview run (no --force) must NOT record a deletion event.
+	if _, err := bdRunWithFlockRetry(t, bd, dir, "delete", d); err != nil {
+		t.Fatalf("bd delete %s (preview) failed: %v", d, err)
+	}
+	if entries := readProvenanceEntries(t, beadsDir); len(entries) != 0 {
+		t.Errorf("preview bd delete recorded %d deletion events; want 0: %+v", len(entries), entries)
+	}
+
+	// Real single delete (legacy path: len(issueIDs)==1, no cascade).
+	if _, err := bdRunWithFlockRetry(t, bd, dir, "delete", d, "--force"); err != nil {
+		t.Fatalf("bd delete %s --force failed: %v", d, err)
+	}
+
+	entries := readProvenanceEntries(t, beadsDir)
+	var delEntry *deletionProvenanceEntry
+	for i := range entries {
+		e := entries[i]
+		if e.Extra["command"] == "delete" && provContainsID(extraTargetIDs(t, e), d) {
+			delEntry = &entries[i]
+			break
+		}
+	}
+	if delEntry == nil {
+		t.Fatalf("no deletion entry with command=delete for %s after single bd delete; "+
+			"legacy single-delete path bypasses LogDeletion (hq-c4y9); got %+v", d, entries)
+	}
+	if delEntry.Actor != "dog/prov-single-test" {
+		t.Errorf("actor = %q, want dog/prov-single-test", delEntry.Actor)
+	}
+	if got := delEntry.Extra["session_id"]; got != "ses_prov_single_e2e" {
+		t.Errorf("session_id = %v, want ses_prov_single_e2e", got)
+	}
+	if got := delEntry.Extra["origin"]; got != "gt-done" {
+		t.Errorf("origin = %v, want gt-done (BD_PROVENANCE_ORIGIN marker)", got)
+	}
+	if delEntry.Extra["actor_uid"] == nil {
+		t.Errorf("actor_uid missing from provenance entry")
+	}
+	ids := extraTargetIDs(t, *delEntry)
+	if len(ids) != 1 || ids[0] != d {
+		t.Errorf("target_ids = %v, want exactly [%s]", ids, d)
+	}
+	if got := delEntry.Extra["target_count"]; got != float64(1) {
+		t.Errorf("target_count = %v, want 1", got)
+	}
+	// Single-target deletion is also indexable via issue_id.
+	if delEntry.IssueID != d {
+		t.Errorf("issue_id = %q, want %q (single-target convenience)", delEntry.IssueID, d)
+	}
+}

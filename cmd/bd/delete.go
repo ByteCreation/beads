@@ -216,6 +216,14 @@ Force: Delete and orphan dependents
 			FatalError("deleting issue: %v", deleteErr)
 		}
 
+		// Provenance (hq-tq8q/hq-c4y9): single-issue deletes without cascade take
+		// this legacy path instead of deleteBatch, so they must log their own
+		// deletion event — otherwise a lone `bd delete <id>` is the one deletion
+		// door with no attribution (wisp rows are dolt_ignore'd, so there would
+		// be no record of who deleted them). Best-effort; the deletion has
+		// already committed, so logging must never fail the command.
+		audit.LogDeletion("delete", []string{issueID}, "", nil)
+
 		commandDidWrite.Store(true)
 
 		if jsonOutput {
